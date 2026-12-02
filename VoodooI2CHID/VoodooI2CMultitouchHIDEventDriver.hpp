@@ -46,6 +46,9 @@
 // Allows pen, stylus, touchpad, or touchscreen to be parsed in parseElements
 #define kHIDUsage_Dig_Any               0x00
 
+// Latency Mode feature of Windows Precision Touchpads (Digitizer page)
+#define kHIDUsage_Dig_Latency_Mode      0x60
+
 // Message types defined by ApplePS2Keyboard
 enum {
     // from keyboard to mouse/touchpad
@@ -76,6 +79,7 @@ class EXPORT VoodooI2CMultitouchHIDEventDriver : public IOHIDEventService {
         IOHIDElement*      input_mode = NULL;
         IOHIDElement*      surface_switch = NULL;
         IOHIDElement*      button_switch = NULL;
+        IOHIDElement*      latency_mode = NULL;
         IOHIDElement*      primaryButton = NULL;
         IOHIDElement*      secondaryButton = NULL;
         IOHIDElement*      tertiaryButton = NULL;
