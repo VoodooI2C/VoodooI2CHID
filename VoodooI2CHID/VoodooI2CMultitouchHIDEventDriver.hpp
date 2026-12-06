@@ -278,6 +278,9 @@ class EXPORT VoodooI2CMultitouchHIDEventDriver : public IOHIDEventService {
     IOHIDDevice* hid_device;
     VoodooI2CMultitouchInterface* multitouch_interface;
     bool should_have_interface = true;
+    bool has_active_touches = false;
+
+    void releaseActiveTouches(AbsoluteTime timestamp);
 
     virtual void forwardReport(VoodooI2CMultitouchEvent event, AbsoluteTime timestamp);
     

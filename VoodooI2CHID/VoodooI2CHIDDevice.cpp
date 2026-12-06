@@ -119,41 +119,56 @@ IOReturn VoodooI2CHIDDevice::getHIDDescriptorAddress() {
     return ret;
 }
 
-void VoodooI2CHIDDevice::getInputReport() {
-    IOBufferMemoryDescriptor* buffer;
-    IOReturn ret;
-    unsigned char* report = (unsigned char *)IOMalloc(hid_descriptor.wMaxInputLength);
+bool VoodooI2CHIDDevice::readOneInputReport() {
+    UInt16 max_len = hid_descriptor.wMaxInputLength;
+    if (!awake || max_len < 3)
+        return false;
 
-    api->readI2C(report, hid_descriptor.wMaxInputLength);
+    UInt8 stack_buf[128];
+    unsigned char* report = (max_len <= sizeof(stack_buf)) ? stack_buf : static_cast<unsigned char*>(IOMalloc(max_len));
+    if (!report)
+        return false;
+    bzero(report, max_len);
 
-    int return_size = report[0] | report[1] << 8;
+    bool got_report = false;
+    IOBufferMemoryDescriptor* buffer = nullptr;
+    int return_size = 0;
+    IOReturn ret = kIOReturnSuccess;
+    IOReturn read_ret = api->readI2C(report, max_len);
+    if (read_ret != kIOReturnSuccess)
+        goto exit;
 
+    return_size = report[0] | (report[1] << 8);
     if (!return_size) {
-        // IOLog("%s::%s Device sent a 0-length report\n", getName(), name);
         command_gate->commandWakeup(&reset_event);
         goto exit;
     }
 
-    if (!ready_for_input)
+    if (!ready_for_input || return_size < 3 || return_size > max_len)
         goto exit;
 
-    if (return_size > hid_descriptor.wMaxInputLength) {
-        // IOLog("%s: Incomplete report %d/%d\n", getName(), hid_descriptor.wMaxInputLength, return_size);
+    buffer = IOBufferMemoryDescriptor::withBytes(report + 2, return_size - 2, kIODirectionNone);
+    if (!buffer)
         goto exit;
+
+    {
+        AbsoluteTime prev_mt = last_multi_touch_event;
+        ret = handleReport(buffer, kIOHIDReportTypeInput);
+        if (ret != kIOReturnSuccess)
+            IOLog("%s::%s Error handling input report: 0x%.8x\n", getName(), name, ret);
+        got_report = (last_multi_touch_event != prev_mt);
     }
 
-    buffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, 0, return_size);
-    buffer->writeBytes(0, report + 2, return_size - 2);
-
-    ret = handleReport(buffer, kIOHIDReportTypeInput);
-
-    if (ret != kIOReturnSuccess)
-        IOLog("%s::%s Error handling input report: 0x%.8x\n", getName(), name, ret);
-
     OSSafeReleaseNULL(buffer);
+
 exit:
-    IOFree(report, hid_descriptor.wMaxInputLength);
-    return;
+    if (report != stack_buf)
+        IOFree(report, max_len);
+    return got_report;
+}
+
+void VoodooI2CHIDDevice::getInputReport() {
+    (void)readOneInputReport();
 }
 
 IOReturn VoodooI2CHIDDevice::getReport(IOMemoryDescriptor* report, IOHIDReportType reportType, IOOptionBits options) {
@@ -167,7 +182,11 @@ IOReturn VoodooI2CHIDDevice::getReport(IOMemoryDescriptor* report, IOHIDReportTy
     UInt8 report_id = options & 0xFF;
     UInt8 raw_report_type = (reportType == kIOHIDReportTypeFeature) ? 0x03 : 0x01;
 
-    UInt8* buffer = (UInt8*)IOMalloc(report->getLength()+2);
+    IOByteCount buf_len = report->getLength() + 2;
+    UInt8* buffer = static_cast<UInt8*>(IOMalloc(buf_len));
+    if (!buffer)
+        return kIOReturnNoMemory;
+    bzero(buffer, buf_len);
 
 
     if (report_id >= 0x0F) {
@@ -190,11 +209,12 @@ IOReturn VoodooI2CHIDDevice::getReport(IOMemoryDescriptor* report, IOHIDReportTy
 
     memcpy(raw_command + length, args, args_len);
     length += args_len;
-    ret = api->writeReadI2C(raw_command, length, buffer, report->getLength()+2);
+    ret = api->writeReadI2C(raw_command, length, buffer, buf_len);
 
-    report->writeBytes(0, buffer+2, report->getLength());
+    if (ret == kIOReturnSuccess)
+        report->writeBytes(0, buffer + 2, report->getLength());
 
-    IOFree(buffer, report->getLength()+2);
+    IOFree(buffer, buf_len);
     IOFree(command, 4+args_len);
 
     return ret;
@@ -584,9 +604,19 @@ OSString* VoodooI2CHIDDevice::newManufacturerString() const {
 }
 
 void VoodooI2CHIDDevice::simulateInterrupt(OSObject* owner, IOTimerEventSource* timer) {
-    AbsoluteTime prev_time = last_multi_touch_event;
+    if (!interrupt_simulator)
+        return;
+
+    int drained = 0;
     if (awake) {
-        VoodooI2CHIDDevice::getInputReport();
+        while (awake && drained < 4 && readOneInputReport()) {
+            drained++;
+        }
+    }
+
+    if (drained > 0) {
+        interrupt_simulator->setTimeoutMS(INTERRUPT_SIMULATOR_TIMEOUT_BUSY);
+        return;
     }
 
     if (last_multi_touch_event == 0) {
@@ -594,18 +624,21 @@ void VoodooI2CHIDDevice::simulateInterrupt(OSObject* owner, IOTimerEventSource* 
         return;
     }
 
-    IOSleep(1);
-    if (last_multi_touch_event != prev_time) {
-        interrupt_simulator->setTimeoutMS(INTERRUPT_SIMULATOR_TIMEOUT_BUSY);
-        return;
+    uint64_t nsecs = 0;
+    AbsoluteTime cur_time;
+    clock_get_uptime(&cur_time);
+    if (cur_time > last_multi_touch_event) {
+        SUB_ABSOLUTETIME(&cur_time, &last_multi_touch_event);
+        absolutetime_to_nanoseconds(cur_time, &nsecs);
     }
 
-    uint64_t        nsecs;
-    AbsoluteTime    cur_time;
-    clock_get_uptime(&cur_time);
-    SUB_ABSOLUTETIME(&cur_time, &last_multi_touch_event);
-    absolutetime_to_nanoseconds(cur_time, &nsecs);
-    interrupt_simulator->setTimeoutMS((nsecs > 1500000000) ? INTERRUPT_SIMULATOR_TIMEOUT_IDLE : INTERRUPT_SIMULATOR_TIMEOUT_BUSY);
+    UInt32 next_ms = INTERRUPT_SIMULATOR_TIMEOUT_IDLE;
+    if (nsecs < 500000000ULL)
+        next_ms = INTERRUPT_SIMULATOR_TIMEOUT_BUSY;
+    else if (nsecs < 3000000000ULL)
+        next_ms = INTERRUPT_SIMULATOR_TIMEOUT_WARM;
+
+    interrupt_simulator->setTimeoutMS(next_ms);
 }
 
 bool VoodooI2CHIDDevice::open(IOService *forClient, IOOptionBits options, void *arg) {

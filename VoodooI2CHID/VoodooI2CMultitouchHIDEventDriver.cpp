@@ -84,47 +84,88 @@ const char* VoodooI2CMultitouchHIDEventDriver::getProductName() {
     return "Multitouch HID Device";
 }
 
+void VoodooI2CMultitouchHIDEventDriver::releaseActiveTouches(AbsoluteTime timestamp) {
+    if (!has_active_touches || !digitiser.transducers)
+        return;
+
+    for (unsigned int i = 0; i < digitiser.transducers->getCount(); i++) {
+        VoodooI2CDigitiserTransducer* t = OSDynamicCast(VoodooI2CDigitiserTransducer, digitiser.transducers->getObject(i));
+        if (t) {
+            setButtonState(&t->tip_switch, 0, 0, timestamp);
+            setButtonState(&t->physical_button, 0, 0, timestamp);
+        }
+    }
+    digitiser.current_contact_count = 1;
+    digitiser.report_count = 1;
+    digitiser.current_report = 1;
+    has_active_touches = false;
+
+    VoodooI2CMultitouchEvent event;
+    event.contact_count = 1;
+    event.external_buttons = digitiser.external_buttons.value();
+    event.transducers = digitiser.transducers;
+    forwardReport(event, timestamp);
+}
+
 void VoodooI2CMultitouchHIDEventDriver::handleInterruptReport(AbsoluteTime timestamp, IOMemoryDescriptor* report, IOHIDReportType report_type, UInt32 report_id) {
     // Touchpad is disabled through ApplePS2Keyboard request
     if (ignore_all)
         return;
-    
-    uint64_t now_abs;
-    clock_get_uptime(&now_abs);
-    uint64_t now_ns;
-    absolutetime_to_nanoseconds(now_abs, &now_ns);
-    
-    if (report_type == kIOHIDReportTypeInput && readyForReports())
-        clock_get_uptime(&last_multi_touch_event);
-    
-    // Ignore touchpad interaction(s) shortly after typing
-    if (now_ns - key_time < max_after_typing)
-        return;
-    
+
     if (!readyForReports() || report_type != kIOHIDReportTypeInput)
         return;
 
-    if (digitiser.contact_count && digitiser.contact_count->getValue()) {
-        digitiser.current_contact_count = digitiser.contact_count->getValue();
-        
-        UInt8 finger_count = digitiser.fingers->getCount();
-        
-        // Round up the result of division by finger_count
-        // This is equivalent to ceil(1.0f * digitiser.current_contact_count / finger_count)
-        digitiser.report_count = (digitiser.current_contact_count + finger_count - 1) / finger_count;
+    uint64_t now_abs;
+    clock_get_uptime(&now_abs);
+    last_multi_touch_event = now_abs;
+    uint64_t now_ns;
+    absolutetime_to_nanoseconds(now_abs, &now_ns);
+
+    // Ignore new touchpad interactions shortly after typing, but never drop ongoing
+    // touch movement or lift-off packets (dropping lift-off leaves fingers stuck down).
+    if (!has_active_touches && (now_ns - key_time < max_after_typing))
+        return;
+
+    bool zero_contacts = false;
+    if (digitiser.contact_count) {
+        UInt8 raw_count = digitiser.contact_count->getValue();
+        if (raw_count > 0) {
+            digitiser.current_contact_count = raw_count;
+            UInt8 finger_count = digitiser.fingers ? digitiser.fingers->getCount() : 0;
+            digitiser.report_count = finger_count ? ((raw_count + finger_count - 1) / finger_count) : 1;
+        } else {
+            zero_contacts = true;
+            digitiser.current_contact_count = 1;
+            digitiser.report_count = 1;
+        }
         digitiser.current_report = 1;
     }
 
     handleDigitizerReport(timestamp, report_id);
 
     if (digitiser.current_report == digitiser.report_count) {
+        bool any_down = false;
+        for (unsigned int i = 0; digitiser.transducers && i < digitiser.transducers->getCount(); i++) {
+            VoodooI2CDigitiserTransducer* t = OSDynamicCast(VoodooI2CDigitiserTransducer, digitiser.transducers->getObject(i));
+            if (!t || t->type != kDigitiserTransducerFinger)
+                continue;
+            if (zero_contacts) {
+                setButtonState(&t->tip_switch, 0, 0, timestamp);
+            } else if (t->tip_switch.value()) {
+                any_down = true;
+            }
+        }
+        if (digitiser.primaryButton && digitiser.primaryButton->getValue())
+            any_down = true;
+        has_active_touches = any_down;
+
         VoodooI2CMultitouchEvent event;
         event.contact_count = digitiser.current_contact_count;
         event.external_buttons = digitiser.external_buttons.value();
         event.transducers = digitiser.transducers;
 
         forwardReport(event, timestamp);
-        
+
         digitiser.report_count = 1;
         digitiser.current_report = 1;
     } else {
@@ -860,6 +901,11 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::message(UInt32 type, IOService* prov
 #endif
             // ignore_all is true when trackpad has been disabled
             if (enable == ignore_all) {
+                if (!enable) {
+                    AbsoluteTime now_ts;
+                    clock_get_uptime(&now_ts);
+                    releaseActiveTouches(now_ts);
+                }
                 // save state, and update LED
                 ignore_all = !enable;
             }

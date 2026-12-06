@@ -19,9 +19,10 @@
 #include <IOKit/hid/IOHIDElement.h>
 #include "../../../Dependencies/helpers.hpp"
 
-#define INTERRUPT_SIMULATOR_TIMEOUT 5
+#define INTERRUPT_SIMULATOR_TIMEOUT 8
 #define INTERRUPT_SIMULATOR_TIMEOUT_BUSY 2
-#define INTERRUPT_SIMULATOR_TIMEOUT_IDLE 50
+#define INTERRUPT_SIMULATOR_TIMEOUT_WARM 4
+#define INTERRUPT_SIMULATOR_TIMEOUT_IDLE 8
 
 #define I2C_HID_PWR_ON  0x00
 #define I2C_HID_PWR_SLEEP 0x01
@@ -317,6 +318,8 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
     void startInterrupt();
 
     void stopInterrupt();
+
+    bool readOneInputReport();
 };
 
 

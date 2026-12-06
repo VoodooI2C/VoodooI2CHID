@@ -47,8 +47,23 @@ void VoodooI2CPrecisionTouchpadHIDEventDriver::enterPrecisionTouchpadMode() {
 }
 
 void VoodooI2CPrecisionTouchpadHIDEventDriver::handleInterruptReport(AbsoluteTime timestamp, IOMemoryDescriptor *report, IOHIDReportType report_type, UInt32 report_id) {
-    if (!ready)
+    if (!ready || report_type != kIOHIDReportTypeInput)
         return;
+
+    if (digitiser.contact_count) {
+        bool id_ok = (report_id == digitiser.contact_count->getReportID());
+        if (!id_ok && digitiser.styluses && digitiser.styluses->getCount() > 0 && digitiser.wrappers) {
+            VoodooI2CHIDTransducerWrapper* sw = OSDynamicCast(VoodooI2CHIDTransducerWrapper, digitiser.wrappers->getLastObject());
+            VoodooI2CDigitiserStylus* st = (sw && sw->transducers) ?
+                OSDynamicCast(VoodooI2CDigitiserStylus, sw->transducers->getObject(0)) : nullptr;
+            IOHIDElement* el = (st && st->collection && st->collection->getChildElements()) ?
+                OSDynamicCast(IOHIDElement, st->collection->getChildElements()->getObject(0)) : nullptr;
+            if (el && report_id == el->getReportID())
+                id_ok = true;
+        }
+        if (!id_ok)
+            return;
+    }
 
     super::handleInterruptReport(timestamp, report, report_type, report_id);
 }
@@ -75,8 +90,12 @@ IOReturn VoodooI2CPrecisionTouchpadHIDEventDriver::setPowerState(unsigned long w
     if (whatDevice != this)
         return kIOReturnInvalid;
     if (!whichState) {
-        if (awake)
+        if (awake) {
+            AbsoluteTime now_ts;
+            clock_get_uptime(&now_ts);
+            releaseActiveTouches(now_ts);
             awake = false;
+        }
     } else {
         if (!awake) {
             IOSleep(10);
