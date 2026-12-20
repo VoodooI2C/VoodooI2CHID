@@ -278,6 +278,7 @@ class EXPORT VoodooI2CMultitouchHIDEventDriver : public IOHIDEventService {
     IOHIDDevice* hid_device;
     VoodooI2CMultitouchInterface* multitouch_interface;
     bool should_have_interface = true;
+    uint64_t max_after_typing = 500000000;
 
     virtual void forwardReport(VoodooI2CMultitouchEvent event, AbsoluteTime timestamp);
     
@@ -296,7 +297,6 @@ class EXPORT VoodooI2CMultitouchHIDEventDriver : public IOHIDEventService {
     bool ignore_all;
     bool ignore_mouse = false;
 
-    uint64_t max_after_typing = 500000000;
     uint64_t key_time = 0;
     
     IOWorkLoop* work_loop;

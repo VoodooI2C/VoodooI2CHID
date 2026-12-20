@@ -50,6 +50,9 @@ class EXPORT VoodooI2CPrecisionTouchpadHIDEventDriver : public VoodooI2CMultitou
     bool handleStart(IOService* provider) override;
 
     /* @inherit */
+    void handleStop(IOService* provider) override;
+
+    /* @inherit */
     IOReturn setPowerState(unsigned long whichState, IOService* whatDevice) override;
 
  protected:
@@ -60,9 +63,14 @@ class EXPORT VoodooI2CPrecisionTouchpadHIDEventDriver : public VoodooI2CMultitou
     IOReturn parseElements(UInt32) override;
  private:
     bool ready = false;
+    IOTimerEventSource* ptp_wake_timer = nullptr;
+    UInt8 ptp_wake_retries = 0;
 
     /* Sends a report to the device to instruct it to enter Touchpad mode */
     void enterPrecisionTouchpadMode();
+
+    /* Delayed retry callback if input_mode is not yet ready immediately after wake */
+    void retryEnterPrecisionTouchpadMode();
 };
 
 

@@ -289,9 +289,12 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
     IOTimerEventSource* interrupt_simulator;
     IOInterruptEventSource* interrupt_source;
     bool ready_for_input;
-    bool* reset_event;
+    bool reset_in_progress = false;
+    bool reset_completed = false;
     bool is_interrupt_started = false;
     UInt32 quirks = 0;
+    unsigned char* input_report_buffer = nullptr;
+    UInt16 input_report_buffer_size = 0;
 
     /* Queries the I2C-HID device for an input report
      *
