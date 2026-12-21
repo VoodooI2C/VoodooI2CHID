@@ -289,7 +289,7 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
     IOTimerEventSource* interrupt_simulator;
     IOInterruptEventSource* interrupt_source;
     bool ready_for_input;
-    bool* reset_event;
+    bool reset_completed = false;
     bool is_interrupt_started = false;
     UInt32 quirks = 0;
 

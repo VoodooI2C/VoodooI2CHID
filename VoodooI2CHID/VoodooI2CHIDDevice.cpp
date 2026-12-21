@@ -20,8 +20,7 @@ bool VoodooI2CHIDDevice::init(OSDictionary* properties) {
     if (!super::init(properties))
         return false;
     awake = true;
-    bool temp = false;
-    reset_event = &temp;
+    reset_completed = false;
     memset(&hid_descriptor, 0, sizeof(VoodooI2CHIDDeviceHIDDescriptor));
     acpi_device = NULL;
     api = NULL;
@@ -130,7 +129,8 @@ void VoodooI2CHIDDevice::getInputReport() {
 
     if (!return_size) {
         // IOLog("%s::%s Device sent a 0-length report\n", getName(), name);
-        command_gate->commandWakeup(&reset_event);
+        reset_completed = true;
+        command_gate->commandWakeup(&reset_completed);
         goto exit;
     }
 
@@ -204,7 +204,7 @@ void VoodooI2CHIDDevice::interruptOccured(OSObject* owner, IOInterruptEventSourc
     if (!awake)
         return;
 
-    command_gate->attemptAction(OSMemberFunctionCast(IOCommandGate::Action, this, &VoodooI2CHIDDevice::getInputReport));
+    command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &VoodooI2CHIDDevice::getInputReport));
 }
 
 VoodooI2CHIDDevice* VoodooI2CHIDDevice::probe(IOService* provider, SInt32* score) {
@@ -292,7 +292,12 @@ IOReturn VoodooI2CHIDDevice::resetHIDDeviceGated() {
     command.c.opcode = 0x01;
     command.c.report_type_id = 0;
 
-    api->writeI2C(command.data, 4);
+    reset_completed = false;
+
+    if (api->writeI2C(command.data, 4) != kIOReturnSuccess) {
+        IOLog("%s::%s Failed to write host initiated reset command\n", getName(), name);
+        return kIOReturnIOError;
+    }
 
     if (quirks & I2C_HID_QUIRK_NO_IRQ_AFTER_RESET) {
         IOSleep(100);
@@ -303,12 +308,17 @@ IOReturn VoodooI2CHIDDevice::resetHIDDeviceGated() {
         nanoseconds_to_absolutetime(12000000000, &absolute_time);
         clock_absolutetime_interval_to_deadline(absolute_time, &deadline);
 
-        IOReturn sleep = command_gate->commandSleep(&reset_event, deadline, THREAD_UNINT);
+        IOReturn sleep = THREAD_AWAKENED;
+        while (!reset_completed) {
+            sleep = command_gate->commandSleep(&reset_completed, deadline, THREAD_UNINT);
+            if (sleep == THREAD_TIMED_OUT)
+                break;
+        }
 
-        if (sleep == THREAD_TIMED_OUT) {
+        if (!reset_completed && sleep == THREAD_TIMED_OUT) {
             IOLog("%s::%s Timeout waiting for device to complete host initiated reset\n", getName(), name);
             return kIOReturnTimeout;
-        } else if (sleep == THREAD_AWAKENED) {
+        } else {
             IOLog("%s::%s Device initiated reset accomplished\n", getName(), name);
         }
     }
@@ -414,25 +424,27 @@ IOReturn VoodooI2CHIDDevice::setPowerState(unsigned long whichState, IOService* 
         return kIOReturnInvalid;
     if (whichState == 0) {
         if (awake) {
-            setHIDPowerState(kVoodooI2CStateOff);
-
-            stopInterrupt();
-
-            IOLog("%s::%s Going to sleep\n", getName(), name);
             awake = false;
+            stopInterrupt();
+            setHIDPowerState(kVoodooI2CStateOff);
+            IOLog("%s::%s Going to sleep\n", getName(), name);
         }
     } else {
         if (!awake) {
+            if (acpi_device)
+                acpi_device->evaluateObject("_PS0");
             awake = true;
-
-            startInterrupt();
-
             if (quirks & I2C_HID_QUIRK_RESET_ON_RESUME) {
+                startInterrupt();
                 resetHIDDevice();
             } else {
-                setHIDPowerState(kVoodooI2CStateOn);
+                if (setHIDPowerState(kVoodooI2CStateOn) != kIOReturnSuccess) {
+                    startInterrupt();
+                    resetHIDDevice();
+                } else {
+                    startInterrupt();
+                }
             }
-
             IOLog("%s::%s Woke up\n", getName(), name);
         }
     }
