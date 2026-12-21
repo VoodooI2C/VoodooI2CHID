@@ -218,7 +218,8 @@ IOFramebuffer* VoodooI2CTouchscreenHIDEventDriver::getFramebuffer() {
         display = OSDynamicCast(IORegistryEntry, iterator->getNextObject());
         
         if (display) {
-            IORegistryEntry *entry = display->getParentEntry(gIOServicePlane)->getParentEntry(gIOServicePlane);
+            IORegistryEntry *parent = display->getParentEntry(gIOServicePlane);
+            IORegistryEntry *entry = parent ? parent->getParentEntry(gIOServicePlane) : nullptr;
             if (entry)
                 framebuffer = reinterpret_cast<IOFramebuffer*>(entry->metaCast("IOFramebuffer"));
         }
@@ -242,8 +243,11 @@ void VoodooI2CTouchscreenHIDEventDriver::forwardReport(VoodooI2CMultitouchEvent 
 
     if (active_framebuffer) {
         OSNumber* number = OSDynamicCast(OSNumber, active_framebuffer->getProperty(kIOFBTransformKey));
-        current_rotation = number->unsigned8BitValue() / 0x10;
-        multitouch_interface->setProperty(kIOFBTransformKey, current_rotation, 8);
+        if (number) {
+            current_rotation = number->unsigned8BitValue() / 0x10;
+            if (multitouch_interface)
+                multitouch_interface->setProperty(kIOFBTransformKey, current_rotation, 8);
+        }
     }
     
     if (event.contact_count) {
@@ -319,32 +323,61 @@ bool VoodooI2CTouchscreenHIDEventDriver::handleStart(IOService* provider) {
 
 void VoodooI2CTouchscreenHIDEventDriver::handleStop(IOService* provider) {
     if (timer_source) {
-        work_loop->removeEventSource(timer_source);
+        timer_source->cancelTimeout();
+        if (work_loop)
+            work_loop->removeEventSource(timer_source);
         OSSafeReleaseNULL(timer_source);
     }
-    
+
+    if (drag_timer_source) {
+        drag_timer_source->cancelTimeout();
+        if (work_loop)
+            work_loop->removeEventSource(drag_timer_source);
+        OSSafeReleaseNULL(drag_timer_source);
+    }
+
+    if (scroll_timer_source) {
+        scroll_timer_source->cancelTimeout();
+        if (work_loop)
+            work_loop->removeEventSource(scroll_timer_source);
+        OSSafeReleaseNULL(scroll_timer_source);
+    }
+
     OSSafeReleaseNULL(work_loop);
-    
+
     if (active_framebuffer) {
         OSSafeReleaseNULL(active_framebuffer);
     }
-    
+
     super::handleStop(provider);
 }
 
 void VoodooI2CTouchscreenHIDEventDriver::scrollPosition(AbsoluteTime timestamp, VoodooI2CMultitouchEvent event) {
+    if (!event.transducers)
+        return;
+
     int index = 0;
     VoodooI2CDigitiserTransducer* transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, event.transducers->getObject(index));
+    if (!transducer)
+        return;
+
     if (transducer->type == kDigitiserTransducerStylus) {
         index = 1;
         transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, event.transducers->getObject(index));
+        if (!transducer)
+            return;
     }
-    
+
+    if (transducer->logical_max_x == 0 || transducer->logical_max_y == 0)
+        return;
+
     IOFixed x = ((transducer->coordinates.x.value() * 1.0f) / transducer->logical_max_x) * 65535;
     IOFixed y = ((transducer->coordinates.y.value() * 1.0f) / transducer->logical_max_y) * 65535;
-    
+
     index++;
     transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, event.transducers->getObject(index));
+    if (!transducer || transducer->logical_max_x == 0 || transducer->logical_max_y == 0)
+        return;
     
     IOFixed x2 = ((transducer->coordinates.x.value() * 1.0f) / transducer->logical_max_x) * 65535;
     IOFixed y2 = ((transducer->coordinates.y.value() * 1.0f) / transducer->logical_max_y) * 65535;

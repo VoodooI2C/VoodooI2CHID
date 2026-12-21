@@ -97,9 +97,11 @@ void VoodooI2CMultitouchHIDEventDriver::handleInterruptReport(AbsoluteTime times
     if (report_type == kIOHIDReportTypeInput && readyForReports())
         clock_get_uptime(&last_multi_touch_event);
     
-    // Ignore touchpad interaction(s) shortly after typing
-    if (now_ns - key_time < max_after_typing)
-        return;
+    // Ignore new touchpad interaction(s) shortly after typing, but allow finger-lift (contact_count == 0) through
+    if (now_ns - key_time < max_after_typing) {
+        if (!digitiser.contact_count || digitiser.contact_count->getValue() > 0)
+            return;
+    }
     
     if (!readyForReports() || report_type != kIOHIDReportTypeInput)
         return;
@@ -108,6 +110,8 @@ void VoodooI2CMultitouchHIDEventDriver::handleInterruptReport(AbsoluteTime times
         digitiser.current_contact_count = digitiser.contact_count->getValue();
         
         UInt8 finger_count = digitiser.fingers->getCount();
+        if (finger_count == 0)
+            return;
         
         // Round up the result of division by finger_count
         // This is equivalent to ceil(1.0f * digitiser.current_contact_count / finger_count)
@@ -158,7 +162,7 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerReport(AbsoluteTime times
         // This is equivalent to ceil(1.0f * (first_identifer + 1) / finger_count) - 1
         UInt8 actual_index = (first_identifier + finger_count) / finger_count - 1;
     
-        if (actual_index != digitiser.current_report - 1) {
+        if (actual_index != digitiser.current_report - 1 && actual_index < digitiser.report_count) {
             wrapper = OSDynamicCast(VoodooI2CHIDTransducerWrapper, digitiser.wrappers->getObject(actual_index));
             if (!wrapper) {
                 // Fall back to the original wrapper
