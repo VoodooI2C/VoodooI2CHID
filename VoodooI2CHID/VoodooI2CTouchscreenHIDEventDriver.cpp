@@ -277,8 +277,14 @@ void VoodooI2CTouchscreenHIDEventDriver::forwardReport(VoodooI2CMultitouchEvent 
         } else {
             // Process single touch data
             if (!checkStylus(timestamp, event)) {
-                if (!checkFingerTouch(timestamp, event))
+                if (!checkFingerTouch(timestamp, event)) {
+                    // The panel reports the lift, so a tap does not have to wait for the watchdog
+                    if (is_finger_down && !drag_start_requested) {
+                        timer_source->cancelTimeout();
+                        fingerLift();
+                    }
                     multitouch_interface->handleInterruptReport(event, timestamp);
+                }
             }
         }
     }
