@@ -203,6 +203,8 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerReport(AbsoluteTime times
         IOHIDElement* element = OSDynamicCast(IOHIDElement, stylus->collection->getChildElements()->getObject(0));
         if (element && report_id == element->getReportID()) {
             handleDigitizerTransducerReport(stylus, timestamp, report_id);
+            // A pen report has no contact count, so the last touch's count would still apply
+            digitiser.current_contact_count = digitiser.report_count = digitiser.current_report = 1;
         }
     }
 }
