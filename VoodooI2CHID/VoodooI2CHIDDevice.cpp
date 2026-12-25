@@ -43,6 +43,7 @@ bool VoodooI2CHIDDevice::init(OSDictionary* properties) {
 }
 
 void VoodooI2CHIDDevice::free() {
+    OSSafeReleaseNULL(clients);
     if (client_lock)
         IOLockFree(client_lock);
 
@@ -119,14 +120,26 @@ IOReturn VoodooI2CHIDDevice::getHIDDescriptorAddress() {
     return ret;
 }
 
+static constexpr int MIN_HID_DESCRIPTOR_LEN = 2;
+
 void VoodooI2CHIDDevice::getInputReport() {
-    IOBufferMemoryDescriptor* buffer;
+    IOBufferMemoryDescriptor* buffer = NULL;
     IOReturn ret;
+    int return_size;
+    UInt32 payload_size;
+    UInt32 max_payload_size;
+
+    if (hid_descriptor.wMaxInputLength < MIN_HID_DESCRIPTOR_LEN)
+        return;
+
     unsigned char* report = (unsigned char *)IOMalloc(hid_descriptor.wMaxInputLength);
+    if (report == NULL)
+        return;
 
-    api->readI2C(report, hid_descriptor.wMaxInputLength);
+    if (api->readI2C(report, hid_descriptor.wMaxInputLength) != kIOReturnSuccess)
+        goto exit;
 
-    int return_size = report[0] | report[1] << 8;
+    return_size = report[0] | (report[1] << 8);
 
     if (!return_size) {
         // IOLog("%s::%s Device sent a 0-length report\n", getName(), name);
@@ -137,13 +150,18 @@ void VoodooI2CHIDDevice::getInputReport() {
     if (!ready_for_input)
         goto exit;
 
-    if (return_size > hid_descriptor.wMaxInputLength) {
-        // IOLog("%s: Incomplete report %d/%d\n", getName(), hid_descriptor.wMaxInputLength, return_size);
+    if (return_size <= MIN_HID_DESCRIPTOR_LEN || return_size > hid_descriptor.wMaxInputLength)
         goto exit;
-    }
 
-    buffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, 0, return_size);
-    buffer->writeBytes(0, report + 2, return_size - 2);
+    payload_size = static_cast<UInt32>(return_size - MIN_HID_DESCRIPTOR_LEN);
+    max_payload_size = static_cast<UInt32>(hid_descriptor.wMaxInputLength - MIN_HID_DESCRIPTOR_LEN);
+    buffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, 0, max_payload_size);
+    if (buffer == NULL)
+        goto exit;
+
+    if (max_payload_size > payload_size)
+        memset(buffer->getBytesNoCopy(), 0, max_payload_size);
+    buffer->writeBytes(0, report + MIN_HID_DESCRIPTOR_LEN, payload_size);
 
     ret = handleReport(buffer, kIOHIDReportTypeInput);
 
@@ -332,33 +350,45 @@ IOReturn VoodooI2CHIDDevice::setHIDPowerState(VoodooI2CState state) {
 }
 
 IOReturn VoodooI2CHIDDevice::setReport(IOMemoryDescriptor* report, IOHIDReportType reportType, IOOptionBits options) {
-    if (reportType != kIOHIDReportTypeFeature && reportType != kIOHIDReportTypeOutput)
+    if (!report || (reportType != kIOHIDReportTypeFeature && reportType != kIOHIDReportTypeOutput))
         return kIOReturnBadArgument;
 
     UInt16 data_register = hid_descriptor.wDataRegister;
     UInt8 raw_report_type = (reportType == kIOHIDReportTypeFeature) ? 0x03 : 0x02;
-    UInt8 idx = 0;
+    UInt16 idx = 0;
     UInt16 size;
     UInt16 arguments_length;
-    UInt8 report_id = options & 0xFF;
-    UInt16 report_length = report->getLength();
-    UInt8* buffer = (UInt8*)IOMalloc(report_length);
-    UInt8* orig_buffer = buffer;
-    
-    report->readBytes(0, buffer, report_length);
-    if(report_id == buffer[0]){
+    UInt8 orig_report_id = options & 0xFF;
+    UInt8 report_id = orig_report_id;
+    UInt16 orig_report_length = report->getLength();
+    if (orig_report_length == 0)
+        return kIOReturnBadArgument;
+
+    UInt16 report_length = orig_report_length;
+    UInt8* orig_buffer = (UInt8*)IOMalloc(orig_report_length);
+    if (orig_buffer == NULL)
+        return kIOReturnNoMemory;
+    UInt8* buffer = orig_buffer;
+
+    report->readBytes(0, buffer, orig_report_length);
+    if (report_id && report_length > 0 && report_id == buffer[0]) {
         buffer++;
         report_length--;
     }
     size = 2 +
-    (report_id ? 1 : 0)     /* reportID */ +
-    report_length     /* buf */;
+    (orig_report_id ? 1 : 0)     /* reportID */ +
+    report_length                /* buf */;
 
-    arguments_length = (report_id >= 0x0F ? 1 : 0)  /* optional third byte */ +
-    2                                               /* dataRegister */ +
-    size                                            /* args */;
+    arguments_length = (orig_report_id >= 0x0F ? 1 : 0)  /* optional third byte */ +
+    2                                                    /* dataRegister */ +
+    size                                                 /* args */;
 
     UInt8* arguments = (UInt8*)IOMalloc(arguments_length);
+    if (!arguments) {
+        if (orig_buffer)
+            IOFree(orig_buffer, orig_report_length);
+        return kIOReturnNoMemory;
+    }
     memset(arguments, 0, arguments_length);
 
     if (report_id >= 0x0F) {
@@ -372,15 +402,22 @@ IOReturn VoodooI2CHIDDevice::setReport(IOMemoryDescriptor* report, IOHIDReportTy
     arguments[idx++] = size & 0xFF;
     arguments[idx++] = size >> 8;
 
-    if (report_id)
-        arguments[idx++] = report_id;
+    if (orig_report_id)
+        arguments[idx++] = orig_report_id;
 
-    memcpy(&arguments[idx], buffer, report_length);
+    if (report_length && buffer)
+        memcpy(&arguments[idx], buffer, report_length);
 
-    UInt8 length = 4;
+    UInt16 length = 4;
 
     VoodooI2CHIDDeviceCommand* command = (VoodooI2CHIDDeviceCommand*)IOMalloc(4 + arguments_length);
-    memset(command, 0, 4+arguments_length);
+    if (!command) {
+        IOFree(arguments, arguments_length);
+        if (orig_buffer)
+            IOFree(orig_buffer, orig_report_length);
+        return kIOReturnNoMemory;
+    }
+    memset(command, 0, 4 + arguments_length);
     command->c.reg = hid_descriptor.wCommandRegister;
     command->c.opcode = 0x03;
     command->c.report_type_id = report_id | raw_report_type << 4;
@@ -391,9 +428,10 @@ IOReturn VoodooI2CHIDDevice::setReport(IOMemoryDescriptor* report, IOHIDReportTy
     length += arguments_length;
     IOReturn ret = api->writeI2C(raw_command, length);
     IOSleep(10);
-    IOFree(command, 4+arguments_length);
+    IOFree(command, 4 + arguments_length);
     IOFree(arguments, arguments_length);
-    IOFree(orig_buffer, report->getLength());
+    if (orig_buffer)
+        IOFree(orig_buffer, orig_report_length);
 
     return ret;
 }
@@ -552,6 +590,7 @@ IOReturn VoodooI2CHIDDevice::newReportDescriptor(IOMemoryDescriptor** descriptor
 
     if (!report_descriptor) {
         IOLog("%s::%s Could not allocated buffer for report descriptor\n", getName(), name);
+        IOFree(buffer, hid_descriptor.wReportDescLength);
         return kIOReturnNoResources;
     }
 
