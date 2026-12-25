@@ -106,6 +106,8 @@ class EXPORT VoodooI2CTouchscreenHIDEventDriver : public VoodooI2CMultitouchHIDE
     IOFixed last_click_y = 0;
     IOFixed touch_start_x = 0;
     IOFixed touch_start_y = 0;
+    IOFixed last_stylus_x = 0;
+    IOFixed last_stylus_y = 0;
     UInt32 barrel_switch_offset = 0;
     UInt32 eraser_switch_offset = 0;
     SInt32 last_id = 0;
