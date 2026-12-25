@@ -120,49 +120,55 @@ IOReturn VoodooI2CHIDDevice::getHIDDescriptorAddress() {
     return ret;
 }
 
+static constexpr int MIN_HID_DESCRIPTOR_LEN = 2;
+
 void VoodooI2CHIDDevice::getInputReport() {
-    if (hid_descriptor.wMaxInputLength < 2)
+    IOBufferMemoryDescriptor* buffer = NULL;
+    IOReturn ret;
+    int return_size;
+    UInt32 payload_size;
+    UInt32 max_payload_size;
+
+    if (hid_descriptor.wMaxInputLength < MIN_HID_DESCRIPTOR_LEN)
         return;
 
     unsigned char* report = (unsigned char *)IOMalloc(hid_descriptor.wMaxInputLength);
-    if (!report)
+    if (report == NULL)
         return;
 
     if (api->readI2C(report, hid_descriptor.wMaxInputLength) != kIOReturnSuccess)
         goto exit;
 
-    {
-        int return_size = report[0] | (report[1] << 8);
+    return_size = report[0] | (report[1] << 8);
 
-        if (!return_size) {
-            // IOLog("%s::%s Device sent a 0-length report\n", getName(), name);
-            command_gate->commandWakeup(&reset_event);
-            goto exit;
-        }
-
-        if (!ready_for_input)
-            goto exit;
-
-        if (return_size <= 2 || return_size > hid_descriptor.wMaxInputLength)
-            goto exit;
-
-        UInt32 payload_size = static_cast<UInt32>(return_size - 2);
-        UInt32 max_payload_size = static_cast<UInt32>(hid_descriptor.wMaxInputLength - 2);
-        IOBufferMemoryDescriptor* buffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, 0, max_payload_size);
-        if (!buffer)
-            goto exit;
-
-        if (max_payload_size > payload_size)
-            bzero(buffer->getBytesNoCopy(), max_payload_size);
-        buffer->writeBytes(0, report + 2, payload_size);
-
-        IOReturn ret = handleReport(buffer, kIOHIDReportTypeInput);
-
-        if (ret != kIOReturnSuccess)
-            IOLog("%s::%s Error handling input report: 0x%.8x\n", getName(), name, ret);
-
-        OSSafeReleaseNULL(buffer);
+    if (!return_size) {
+        // IOLog("%s::%s Device sent a 0-length report\n", getName(), name);
+        command_gate->commandWakeup(&reset_event);
+        goto exit;
     }
+
+    if (!ready_for_input)
+        goto exit;
+
+    if (return_size <= MIN_HID_DESCRIPTOR_LEN || return_size > hid_descriptor.wMaxInputLength)
+        goto exit;
+
+    payload_size = static_cast<UInt32>(return_size - MIN_HID_DESCRIPTOR_LEN);
+    max_payload_size = static_cast<UInt32>(hid_descriptor.wMaxInputLength - MIN_HID_DESCRIPTOR_LEN);
+    buffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, 0, max_payload_size);
+    if (buffer == NULL)
+        goto exit;
+
+    if (max_payload_size > payload_size)
+        memset(buffer->getBytesNoCopy(), 0, max_payload_size);
+    buffer->writeBytes(0, report + MIN_HID_DESCRIPTOR_LEN, payload_size);
+
+    ret = handleReport(buffer, kIOHIDReportTypeInput);
+
+    if (ret != kIOReturnSuccess)
+        IOLog("%s::%s Error handling input report: 0x%.8x\n", getName(), name, ret);
+
+    OSSafeReleaseNULL(buffer);
 exit:
     IOFree(report, hid_descriptor.wMaxInputLength);
     return;
@@ -355,14 +361,16 @@ IOReturn VoodooI2CHIDDevice::setReport(IOMemoryDescriptor* report, IOHIDReportTy
     UInt8 orig_report_id = options & 0xFF;
     UInt8 report_id = orig_report_id;
     UInt16 orig_report_length = report->getLength();
+    if (orig_report_length == 0)
+        return kIOReturnBadArgument;
+
     UInt16 report_length = orig_report_length;
-    UInt8* orig_buffer = orig_report_length ? (UInt8*)IOMalloc(orig_report_length) : nullptr;
-    if (orig_report_length && !orig_buffer)
+    UInt8* orig_buffer = (UInt8*)IOMalloc(orig_report_length);
+    if (orig_buffer == NULL)
         return kIOReturnNoMemory;
     UInt8* buffer = orig_buffer;
 
-    if (orig_report_length)
-        report->readBytes(0, buffer, orig_report_length);
+    report->readBytes(0, buffer, orig_report_length);
     if (report_id && report_length > 0 && report_id == buffer[0]) {
         buffer++;
         report_length--;
