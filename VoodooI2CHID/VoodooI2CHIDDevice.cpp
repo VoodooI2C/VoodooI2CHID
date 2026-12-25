@@ -506,6 +506,7 @@ bool VoodooI2CHIDDevice::start(IOService* provider) {
     if (!super::start(provider))
         return false;
 
+    has_input_reports = hasInputReports();
     ready_for_input = true;
 
     setProperty("VoodooI2CServices Supported", kOSBooleanTrue);
@@ -583,7 +584,39 @@ OSString* VoodooI2CHIDDevice::newManufacturerString() const {
     return OSString::withCString("Apple");
 }
 
+bool VoodooI2CHIDDevice::hasInputReports() const {
+    OSData* descriptor = OSDynamicCast(OSData, getProperty(kIOHIDReportDescriptorKey));
+    if (!descriptor)
+        return true;
+
+    const UInt8* bytes = static_cast<const UInt8*>(descriptor->getBytesNoCopy());
+    UInt32 length = descriptor->getLength();
+
+    for (UInt32 i = 0; i < length;) {
+        UInt8 prefix = bytes[i];
+
+        if (prefix == 0xFE) {  // Long item: the next byte is the data size
+            if (i + 1 >= length)
+                break;
+            i += 3 + bytes[i + 1];
+            continue;
+        }
+
+        if ((prefix & 0xFC) == 0x80)  // Main item, Input tag
+            return true;
+
+        UInt8 size = prefix & 0x03;
+        i += 1 + (size == 3 ? 4 : size);
+    }
+
+    return false;
+}
+
 void VoodooI2CHIDDevice::simulateInterrupt(OSObject* owner, IOTimerEventSource* timer) {
+    // Nothing to poll for. A reset on resume still needs polling to see the device acknowledge it.
+    if (ready_for_input && !has_input_reports && !(quirks & I2C_HID_QUIRK_RESET_ON_RESUME))
+        return;
+
     AbsoluteTime prev_time = last_multi_touch_event;
     if (awake) {
         VoodooI2CHIDDevice::getInputReport();

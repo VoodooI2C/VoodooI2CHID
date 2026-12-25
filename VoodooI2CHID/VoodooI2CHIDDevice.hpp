@@ -152,6 +152,12 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
 
     VoodooI2CHIDDevice* probe(IOService* provider, SInt32* score) override;
 
+    /* Checks the report descriptor for Input items
+     *
+     * @return *true* if the device can send input reports or its descriptor is unavailable, *false* otherwise
+     */
+    bool hasInputReports() const;
+
     /* Run during the <IOHIDDevice::start> routine
      * @provider The provider which we have matched against
      *
@@ -289,6 +295,7 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
     IOTimerEventSource* interrupt_simulator;
     IOInterruptEventSource* interrupt_source;
     bool ready_for_input;
+    bool has_input_reports = true;
     bool* reset_event;
     bool is_interrupt_started = false;
     UInt32 quirks = 0;
