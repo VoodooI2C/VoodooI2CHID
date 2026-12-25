@@ -144,6 +144,13 @@ bool VoodooI2CTouchscreenHIDEventDriver::checkStylus(AbsoluteTime timestamp, Voo
     for (int index = 0, count = event.transducers->getCount(); index < count; index++) {
         VoodooI2CDigitiserTransducer* transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, event.transducers->getObject(index));
 
+        if (transducer->type == kDigitiserTransducerStylus && !transducer->in_range && stylus_buttons) {
+            // A fast lift takes the pen out of range while it still counts as pressed. Let go where it was.
+            stylus_buttons = HOVER;
+            dispatchDigitizerEventWithTiltOrientation(timestamp, transducer->secondary_id, transducer->type, 0x1, stylus_buttons, last_stylus_x, last_stylus_y);
+            return true;
+        }
+
         if (transducer->type == kDigitiserTransducerStylus && transducer->in_range) {
             VoodooI2CDigitiserStylus* stylus = (VoodooI2CDigitiserStylus*)transducer;
             IOFixed x = ((stylus->coordinates.x.value() * 1.0f) / stylus->logical_max_x) * 65535;
@@ -152,6 +159,8 @@ bool VoodooI2CTouchscreenHIDEventDriver::checkStylus(AbsoluteTime timestamp, Voo
             IOFixed stylus_pressure = ((stylus->tip_pressure.value() * 1.0f) /stylus->pressure_physical_max) * 65535;
             
             checkRotation(&x, &y);
+            last_stylus_x = x;
+            last_stylus_y = y;
             
             if (stylus->barrel_switch.value() != HOVER && stylus->barrel_switch.value() != RIGHT_CLICK && (stylus->barrel_switch.value()-barrel_switch_offset) != RIGHT_CLICK)
                 barrel_switch_offset = stylus->barrel_switch.value();
