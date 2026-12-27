@@ -54,6 +54,13 @@ void VoodooI2CPrecisionTouchpadHIDEventDriver::handleInterruptReport(AbsoluteTim
     // here would send the last fingers again, frozen, for as long as the reports arrive.
     if (report_type == kIOHIDReportTypeInput && digitiser.contact_count && !digitiser.styluses->getCount()) {
         if (report_id == digitiser.contact_count->getReportID()) {
+            // The count comes straight from the touchpad (8 bits) and the engines trust it: more fingers
+            // than there are transducers means a corrupt report, and would run past the engine's buffer.
+            if (!digitiser.transducers || digitiser.contact_count->getValue() > digitiser.transducers->getCount()) {
+                rejected_reports++;
+                setProperty("RejectedReports", rejected_reports, 32);
+                return;
+            }
             touch_seen = true;
             // Back to a quick repair once the last one has held for a while
             if (mode_retry_ms != MODE_FIRST_RETRY_MS && !mode_pending && timestamp > mode_restored) {
@@ -135,6 +142,7 @@ void VoodooI2CPrecisionTouchpadHIDEventDriver::findMouseReport() {
         mouse_report_id = findMouseReportIn(OSDynamicCast(OSArray, hid_device->getProperty(kIOHIDElementKey)), 0);
     setProperty("MouseReportID", mouse_report_id, 32);
     setProperty("PrecisionModeLost", mode_lost, 32);
+    setProperty("RejectedReports", rejected_reports, 32);
 }
 
 bool VoodooI2CPrecisionTouchpadHIDEventDriver::handleStart(IOService* provider) {

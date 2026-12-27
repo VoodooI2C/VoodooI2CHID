@@ -75,6 +75,7 @@ class EXPORT VoodooI2CPrecisionTouchpadHIDEventDriver : public VoodooI2CMultitou
     UInt32 mode_lost = 0;
     UInt32 mode_retry_ms = MODE_FIRST_RETRY_MS; // the first restore is immediate, the next ones are spaced
     AbsoluteTime mode_restored = 0;     // when the mode was last restored
+    UInt32 rejected_reports = 0;        // touch reports with an impossible number of fingers
     IOWorkLoop* mode_loop = NULL;
     IOTimerEventSource* mode_timer = NULL;
 
