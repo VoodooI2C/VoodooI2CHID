@@ -50,7 +50,91 @@ void VoodooI2CPrecisionTouchpadHIDEventDriver::handleInterruptReport(AbsoluteTim
     if (!ready)
         return;
 
+    // The elements of the touch report keep their last values, so handling any other report
+    // here would send the last fingers again, frozen, for as long as the reports arrive.
+    if (report_type == kIOHIDReportTypeInput && digitiser.contact_count && !digitiser.styluses->getCount()) {
+        if (report_id == digitiser.contact_count->getReportID()) {
+            touch_seen = true;
+            // Back to a quick repair once the last one has held for a while
+            if (mode_retry_ms != MODE_FIRST_RETRY_MS && !mode_pending && timestamp > mode_restored) {
+                uint64_t held;
+                absolutetime_to_nanoseconds(timestamp - mode_restored, &held);
+                if (held > MODE_STABLE_NS)
+                    mode_retry_ms = MODE_FIRST_RETRY_MS;
+            }
+        } else if (mouse_report_id && report_id == mouse_report_id) {
+            // Mouse reports mean that the touchpad has left Precision Touchpad mode by itself
+            if (awake) {
+                releaseTouches(timestamp);
+                if (mode_timer && !mode_pending) {
+                    mode_pending = true;
+                    mode_timer->setTimeoutMS(mode_retry_ms);
+                    mode_retry_ms = MODE_RETRY_MS;
+                }
+            }
+            return;
+        }
+    }
+
     super::handleInterruptReport(timestamp, report, report_type, report_id);
+}
+
+void VoodooI2CPrecisionTouchpadHIDEventDriver::releaseTouches(AbsoluteTime timestamp) {
+    if (!touch_seen || !digitiser.transducers)
+        return;
+    touch_seen = false;
+
+    for (unsigned int i = 0; i < digitiser.transducers->getCount(); i++) {
+        VoodooI2CDigitiserTransducer* transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, digitiser.transducers->getObject(i));
+        if (transducer) {
+            transducer->tip_switch.update(0, timestamp);
+            transducer->physical_button.update(0, timestamp);
+        }
+    }
+
+    VoodooI2CMultitouchEvent event = {};
+    event.contact_count = digitiser.current_contact_count;
+    event.transducers = digitiser.transducers;
+    forwardReport(event, timestamp);
+}
+
+void VoodooI2CPrecisionTouchpadHIDEventDriver::restoreMode(OSObject* owner, IOTimerEventSource* timer) {
+    if (awake) {
+        mode_lost++;
+        setProperty("PrecisionModeLost", mode_lost, 32);
+        if (mode_lost <= 20)
+            IOLog("%s::%s Touchpad left Precision Touchpad mode, restoring it (%u)\n", getName(), name, mode_lost);
+        enterPrecisionTouchpadMode();
+        clock_get_uptime(&mode_restored);
+    }
+    mode_pending = false;
+}
+
+UInt32 VoodooI2CPrecisionTouchpadHIDEventDriver::findMouseReportIn(OSArray* elements, UInt32 depth) {
+    if (!elements || depth > 6)
+        return 0;
+
+    for (unsigned int i = 0; i < elements->getCount(); i++) {
+        IOHIDElement* element = OSDynamicCast(IOHIDElement, elements->getObject(i));
+        if (!element)
+            continue;
+        if (element->getType() <= kIOHIDElementTypeInput_ScanCodes &&
+            element->getUsagePage() == kHIDPage_GenericDesktop && element->getUsage() == kHIDUsage_GD_X &&
+            (element->getFlags() & kIOHIDElementFlagsRelativeMask) &&
+            element->getReportID() != digitiser.contact_count->getReportID())
+            return element->getReportID();
+        // The axes are inside the collections (mouse, then pointer)
+        if (UInt32 found = findMouseReportIn(element->getChildElements(), depth + 1))
+            return found;
+    }
+    return 0;
+}
+
+void VoodooI2CPrecisionTouchpadHIDEventDriver::findMouseReport() {
+    if (digitiser.contact_count)
+        mouse_report_id = findMouseReportIn(OSDynamicCast(OSArray, hid_device->getProperty(kIOHIDElementKey)), 0);
+    setProperty("MouseReportID", mouse_report_id, 32);
+    setProperty("PrecisionModeLost", mode_lost, 32);
 }
 
 bool VoodooI2CPrecisionTouchpadHIDEventDriver::handleStart(IOService* provider) {
@@ -62,9 +146,31 @@ bool VoodooI2CPrecisionTouchpadHIDEventDriver::handleStart(IOService* provider) 
 
     IOLog("%s::%s Putting device into Precision Touchpad Mode\n", getName(), name);
 
+    findMouseReport();
+
+    mode_loop = getWorkLoop();
+    if (mode_loop) {
+        mode_loop->retain();
+        mode_timer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &VoodooI2CPrecisionTouchpadHIDEventDriver::restoreMode));
+        if (mode_timer && mode_loop->addEventSource(mode_timer) != kIOReturnSuccess)
+            OSSafeReleaseNULL(mode_timer);
+    }
+
     enterPrecisionTouchpadMode();
 
     return true;
+}
+
+void VoodooI2CPrecisionTouchpadHIDEventDriver::handleStop(IOService* provider) {
+    ready = false;
+    if (mode_timer) {
+        mode_timer->cancelTimeout();
+        mode_loop->removeEventSource(mode_timer);
+        OSSafeReleaseNULL(mode_timer);
+    }
+    OSSafeReleaseNULL(mode_loop);
+
+    super::handleStop(provider);
 }
 
 IOReturn VoodooI2CPrecisionTouchpadHIDEventDriver::parseElements(UInt32) {

@@ -15,6 +15,8 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/clock.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOWorkLoop.h>
 
 #include "VoodooI2CMultitouchHIDEventDriver.hpp"
 
@@ -23,6 +25,10 @@
 
 #define INPUT_MODE_MOUSE 0x00
 #define INPUT_MODE_TOUCHPAD 0x03
+
+#define MODE_FIRST_RETRY_MS 10
+#define MODE_RETRY_MS 500
+#define MODE_STABLE_NS 2000000000ULL
 
 #define CATALINA_MAJOR_VERSION 19 // Darwin major version for Catalina
 
@@ -58,8 +64,29 @@ class EXPORT VoodooI2CPrecisionTouchpadHIDEventDriver : public VoodooI2CMultitou
      * Overriden to only check for kHIDUsage_Dig_TouchPad
      */
     IOReturn parseElements(UInt32) override;
+    /* @inherit */
+    void handleStop(IOService* provider) override;
+
  private:
     bool ready = false;
+    bool touch_seen = false;            // a touch report arrived after the last release
+    bool mode_pending = false;
+    UInt32 mouse_report_id = 0;         // report sent only when not in Precision Touchpad mode
+    UInt32 mode_lost = 0;
+    UInt32 mode_retry_ms = MODE_FIRST_RETRY_MS; // the first restore is immediate, the next ones are spaced
+    AbsoluteTime mode_restored = 0;     // when the mode was last restored
+    IOWorkLoop* mode_loop = NULL;
+    IOTimerEventSource* mode_timer = NULL;
+
+    /* Ends the touches that were in progress when the touchpad changed mode */
+    void releaseTouches(AbsoluteTime timestamp);
+
+    /* Puts the touchpad back into Precision Touchpad mode */
+    void restoreMode(OSObject* owner, IOTimerEventSource* timer);
+
+    /* Finds the report ID of the mouse collection, if there is one */
+    void findMouseReport();
+    UInt32 findMouseReportIn(OSArray* elements, UInt32 depth);
 
     /* Sends a report to the device to instruct it to enter Touchpad mode */
     void enterPrecisionTouchpadMode();
