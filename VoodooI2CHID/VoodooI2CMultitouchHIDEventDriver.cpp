@@ -97,11 +97,11 @@ void VoodooI2CMultitouchHIDEventDriver::handleInterruptReport(AbsoluteTime times
     if (report_type == kIOHIDReportTypeInput && readyForReports())
         clock_get_uptime(&last_multi_touch_event);
     
-    // Ignore new touchpad interaction(s) shortly after typing, but allow finger-lift (contact_count == 0) through
-    if (now_ns - key_time < max_after_typing) {
-        if (!digitiser.contact_count || digitiser.contact_count->getValue() > 0)
-            return;
-    }
+    // Ignore new touchpad interaction(s) shortly after typing, but allow finger-lift (contact_count == 0)
+    // and split-packet continuations (current_report > 1) through
+    if (now_ns - key_time < max_after_typing &&
+        (!digitiser.contact_count || (digitiser.contact_count->getValue() > 0 && digitiser.current_report == 1)))
+        return;
     
     if (!readyForReports() || report_type != kIOHIDReportTypeInput)
         return;
