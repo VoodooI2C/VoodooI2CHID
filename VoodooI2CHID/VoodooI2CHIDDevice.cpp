@@ -122,11 +122,14 @@ IOReturn VoodooI2CHIDDevice::getHIDDescriptorAddress() {
 void VoodooI2CHIDDevice::getInputReport() {
     IOBufferMemoryDescriptor* buffer;
     IOReturn ret;
+    int return_size;
     unsigned char* report = (unsigned char *)IOMalloc(hid_descriptor.wMaxInputLength);
 
-    api->readI2C(report, hid_descriptor.wMaxInputLength);
+    // A failed read leaves whatever was in the memory before, often the previous report
+    if (api->readI2C(report, hid_descriptor.wMaxInputLength) != kIOReturnSuccess)
+        goto exit;
 
-    int return_size = report[0] | report[1] << 8;
+    return_size = report[0] | report[1] << 8;
 
     if (!return_size) {
         // IOLog("%s::%s Device sent a 0-length report\n", getName(), name);
