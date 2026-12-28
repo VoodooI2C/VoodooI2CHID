@@ -250,12 +250,7 @@ VoodooI2CHIDDevice* VoodooI2CHIDDevice::probe(IOService* provider, SInt32* score
 }
 
 void VoodooI2CHIDDevice::releaseResources() {
-    if (command_gate) {
-        command_gate->disable();
-        work_loop->removeEventSource(command_gate);
-        OSSafeReleaseNULL(command_gate);
-    }
-
+    // The interrupt handlers use the command gate, so remove them first.
     stopInterrupt();
 
     if (interrupt_simulator) {
@@ -266,6 +261,12 @@ void VoodooI2CHIDDevice::releaseResources() {
     if (interrupt_source) {
         work_loop->removeEventSource(interrupt_source);
         OSSafeReleaseNULL(interrupt_source);
+    }
+
+    if (command_gate) {
+        command_gate->disable();
+        work_loop->removeEventSource(command_gate);
+        OSSafeReleaseNULL(command_gate);
     }
 
     if (work_loop) {
