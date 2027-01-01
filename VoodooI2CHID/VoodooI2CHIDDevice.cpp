@@ -174,6 +174,9 @@ IOReturn VoodooI2CHIDDevice::getReport(IOMemoryDescriptor* report, IOHIDReportTy
     UInt8 report_id = options & 0xFF;
     UInt8 raw_report_type = (reportType == kIOHIDReportTypeFeature) ? 0x03 : 0x01;
     size_t buffer_size = static_cast<size_t>(report_length) + sizeof(UInt16);
+    UInt16 response_length = 0;
+    IOByteCount payload_length = 0;
+    IOByteCount written_len = 0;
 
     UInt8* buffer = static_cast<UInt8*>(IOMalloc(buffer_size));
     if (!buffer)
@@ -205,31 +208,37 @@ IOReturn VoodooI2CHIDDevice::getReport(IOMemoryDescriptor* report, IOHIDReportTy
     length += args_len;
     ret = api->writeReadI2C(raw_command, static_cast<UInt16>(length), buffer,
                             static_cast<UInt16>(buffer_size));
-    if (ret == kIOReturnSuccess) {
-        /*
-         * The response carries a 16-bit length that includes the two length
-         * bytes. IOHIDDevice requests the largest report size for the device,
-         * while the device returns only the actual report being read, so a
-         * response shorter than buffer_size is normal. Clamp to the response
-         * and zero-pad the rest of the report, matching Linux i2c-hid.
-         */
-        UInt16 response_length = buffer[0] | (buffer[1] << 8);
-        if (response_length < sizeof(UInt16)) {
-            IOLog("%s::%s Invalid getReport response length %u\n",
-                  getName(), name, response_length);
-            ret = kIOReturnIOError;
-        } else if (response_length - sizeof(UInt16) < report_length) {
-            /* Short response: clamp and zero-pad the rest of the report. */
-            IOByteCount payload_length = response_length - sizeof(UInt16);
-            memset(buffer + sizeof(UInt16) + payload_length, 0,
-                   report_length - payload_length);
-            if (report->writeBytes(0, buffer + sizeof(UInt16), report_length) != report_length)
-                ret = kIOReturnIOError;
-        } else {
-            report->writeBytes(0, buffer + sizeof(UInt16), report_length);
-        }
+    if (ret != kIOReturnSuccess)
+        goto exit;
+
+    /*
+     * The response carries a 16-bit length that includes the two length
+     * bytes. IOHIDDevice requests the largest report size for the device,
+     * while the device returns only the actual report being read, so a
+     * response shorter than buffer_size is normal. Clamp to the response
+     * and zero-pad the rest of the report, matching Linux i2c-hid.
+     */
+    response_length = buffer[0] | (buffer[1] << 8);
+    if (response_length < sizeof(UInt16)) {
+        IOLog("%s::%s Invalid getReport response length %u\n",
+              getName(), name, response_length);
+        ret = kIOReturnIOError;
+        goto exit;
     }
 
+    payload_length = response_length - sizeof(UInt16);
+    if (payload_length < report_length) {
+        /* Short response: zero-pad the rest of the report. */
+        UInt8* end_of_report = buffer + sizeof(UInt16) + payload_length;
+        size_t pad_len = report_length - payload_length;
+        memset(end_of_report, 0, pad_len);
+    }
+
+    written_len = report->writeBytes(0, buffer + sizeof(UInt16), report_length);
+    if (written_len != report_length)
+        ret = kIOReturnIOError;
+
+exit:
     IOFree(buffer, buffer_size);
     IOFree(command, 4 + args_len);
 
