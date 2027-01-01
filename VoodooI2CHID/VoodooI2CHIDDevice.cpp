@@ -586,27 +586,32 @@ OSString* VoodooI2CHIDDevice::newManufacturerString() const {
 
 bool VoodooI2CHIDDevice::hasInputReports() const {
     OSData* descriptor = OSDynamicCast(OSData, getProperty(kIOHIDReportDescriptorKey));
-    if (!descriptor)
+    if (!descriptor || !descriptor->getLength())
         return true;
 
     const UInt8* bytes = static_cast<const UInt8*>(descriptor->getBytesNoCopy());
-    UInt32 length = descriptor->getLength();
+    const UInt32 length = descriptor->getLength();
 
+    // Only inspect item prefixes. A payload byte can look like an Input tag.
     for (UInt32 i = 0; i < length;) {
-        UInt8 prefix = bytes[i];
+        const UInt8 prefix = bytes[i];
+        UInt32 item_size;
+        if (prefix == kLongPrefix) {
+            if (length - i < kLongHeaderSize)
+                return true;
+            item_size = kLongHeaderSize + bytes[i + 1];
+        } else {
+            if ((prefix & kTagAndTypeMask) == kMainInput)
+                return true;
 
-        if (prefix == 0xFE) {  // Long item: the next byte is the data size
-            if (i + 1 >= length)
-                break;
-            i += 3 + bytes[i + 1];
-            continue;
+            // Short size codes 0, 1, 2, and 3 mean 0, 1, 2, and 4 data bytes.
+            const UInt8 size = prefix & kShortSizeMask;
+            item_size = 1 + (size == 3 ? 4 : size);
         }
 
-        if ((prefix & 0xFC) == 0x80)  // Main item, Input tag
+        if (item_size > length - i)
             return true;
-
-        UInt8 size = prefix & 0x03;
-        i += 1 + (size == 3 ? 4 : size);
+        i += item_size;
     }
 
     return false;
