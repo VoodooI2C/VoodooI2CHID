@@ -552,6 +552,7 @@ bool VoodooI2CHIDDevice::start(IOService* provider) {
     if (!super::start(provider))
         return false;
 
+    has_input_reports = hasInputReports();
     ready_for_input = true;
 
     setProperty("VoodooI2CServices Supported", kOSBooleanTrue);
@@ -629,7 +630,44 @@ OSString* VoodooI2CHIDDevice::newManufacturerString() const {
     return OSString::withCString("Apple");
 }
 
+bool VoodooI2CHIDDevice::hasInputReports() const {
+    OSData* descriptor = OSDynamicCast(OSData, getProperty(kIOHIDReportDescriptorKey));
+    if (!descriptor || !descriptor->getLength())
+        return true;
+
+    const UInt8* bytes = static_cast<const UInt8*>(descriptor->getBytesNoCopy());
+    const UInt32 length = descriptor->getLength();
+
+    // Only inspect item prefixes. A payload byte can look like an Input tag.
+    for (UInt32 i = 0; i < length;) {
+        const UInt8 prefix = bytes[i];
+        UInt32 item_size;
+        if (prefix == kLongPrefix) {
+            if (length - i < kLongHeaderSize)
+                return true;
+            item_size = kLongHeaderSize + bytes[i + 1];
+        } else {
+            if ((prefix & kTagAndTypeMask) == kMainInput)
+                return true;
+
+            // Short size codes 0, 1, 2, and 3 mean 0, 1, 2, and 4 data bytes.
+            const UInt8 size = prefix & kShortSizeMask;
+            item_size = 1 + (size == 3 ? 4 : size);
+        }
+
+        if (item_size > length - i)
+            return true;
+        i += item_size;
+    }
+
+    return false;
+}
+
 void VoodooI2CHIDDevice::simulateInterrupt(OSObject* owner, IOTimerEventSource* timer) {
+    // Nothing to poll for. A reset on resume still needs polling to see the device acknowledge it.
+    if (ready_for_input && !has_input_reports && !(quirks & I2C_HID_QUIRK_RESET_ON_RESUME))
+        return;
+
     AbsoluteTime prev_time = last_multi_touch_event;
     if (awake) {
         VoodooI2CHIDDevice::getInputReport();

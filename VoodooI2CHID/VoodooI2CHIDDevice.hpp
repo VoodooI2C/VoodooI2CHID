@@ -289,9 +289,24 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
     IOTimerEventSource* interrupt_simulator;
     IOInterruptEventSource* interrupt_source;
     bool ready_for_input;
+    bool has_input_reports = true;
     bool* reset_event;
     bool is_interrupt_started = false;
     UInt32 quirks = 0;
+
+    // USB HID 1.11, sections 6.2.2.2 through 6.2.2.4.
+    // A short prefix packs the tag and type above two size bits.
+    // Input is a Main item (type 00) with tag 1000.
+    static const UInt8 kShortSizeMask = 0x03;
+    static const UInt8 kTagAndTypeMask = 0xFC;
+    static const UInt8 kMainInput = 0x80;
+    static const UInt8 kLongPrefix = 0xFE;
+    static const UInt8 kLongHeaderSize = 3;  // Prefix, data length, and tag
+
+    // Stop polling only if we can walk the entire descriptor without
+    // finding an Input item. Keep polling if the descriptor is unavailable
+    // or an item extends past the end.
+    bool hasInputReports() const;
 
     /* Queries the I2C-HID device for an input report
      *
